@@ -1,0 +1,2 @@
+rootProject.name = 'FlappyBirdClone'
+include ':app'

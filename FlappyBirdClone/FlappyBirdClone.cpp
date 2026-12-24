@@ -6,8 +6,8 @@
 #define MINIAUDIO_IMPLEMENTATION
 #include <miniaudio.h>
 #include "PointerInput.h"
+#include <atomic>
 #include <cmath>
-#include <iostream>
 #include <random>
 #include <string>
 #include <vector>
@@ -17,12 +17,45 @@ static bool rectsOverlap(const SDL_FRect& a, const SDL_FRect& b)
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
-static SDL_Texture* loadTexture(SDL_Renderer* renderer, const std::string& path)
+// No Android os assets ficam dentro do APK e sao lidos via SDL_RWops, relativos a pasta assets/.
+static std::string assetPath(const char* file)
+{
+#ifdef __ANDROID__
+    return file;
+#else
+    static const std::string dir = [] {
+        char* base = SDL_GetBasePath();
+        std::string s = std::string(base ? base : "") + "assets/";
+        SDL_free(base);
+        return s;
+    }();
+    return dir + file;
+#endif
+}
+
+static std::vector<unsigned char> readAsset(const char* file)
+{
+    std::vector<unsigned char> data;
+    SDL_RWops* rw = SDL_RWFromFile(assetPath(file).c_str(), "rb");
+    if (!rw) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Falha ao abrir %s: %s", file, SDL_GetError());
+        return data;
+    }
+    const Sint64 size = SDL_RWsize(rw);
+    if (size > 0) {
+        data.resize((size_t)size);
+        if (SDL_RWread(rw, data.data(), 1, data.size()) != data.size()) data.clear();
+    }
+    SDL_RWclose(rw);
+    return data;
+}
+
+static SDL_Texture* createTexture(SDL_Renderer* renderer, const std::vector<unsigned char>& png)
 {
     int w, h, n;
-    unsigned char* pixels = stbi_load(path.c_str(), &w, &h, &n, 4);
+    unsigned char* pixels = stbi_load_from_memory(png.data(), (int)png.size(), &w, &h, &n, 4);
     if (!pixels) {
-        std::cerr << "Falha ao carregar " << path << ": " << stbi_failure_reason() << "\n";
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Falha ao decodificar imagem: %s", stbi_failure_reason());
         return nullptr;
     }
     SDL_Texture* tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
@@ -32,26 +65,91 @@ static SDL_Texture* loadTexture(SDL_Renderer* renderer, const std::string& path)
     return tex;
 }
 
+struct Sfx {
+    void* pcm = nullptr;
+    ma_audio_buffer buffer;
+    ma_sound sound;
+    bool ok = false;
+
+    bool load(ma_engine& engine, const char* file)
+    {
+        const std::vector<unsigned char> data = readAsset(file);
+        if (data.empty()) return false;
+        ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, ma_engine_get_channels(&engine), ma_engine_get_sample_rate(&engine));
+        ma_uint64 frames = 0;
+        if (ma_decode_memory(data.data(), data.size(), &cfg, &frames, &pcm) != MA_SUCCESS) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Falha ao decodificar som %s", file);
+            return false;
+        }
+        const ma_audio_buffer_config bc = ma_audio_buffer_config_init(ma_format_f32, cfg.channels, frames, pcm, nullptr);
+        if (ma_audio_buffer_init(&bc, &buffer) != MA_SUCCESS) {
+            ma_free(pcm, nullptr);
+            pcm = nullptr;
+            return false;
+        }
+        if (ma_sound_init_from_data_source(&engine, &buffer, 0, nullptr, &sound) != MA_SUCCESS) {
+            ma_audio_buffer_uninit(&buffer);
+            ma_free(pcm, nullptr);
+            pcm = nullptr;
+            return false;
+        }
+        return ok = true;
+    }
+
+    void play()
+    {
+        if (!ok) return;
+        ma_sound_seek_to_pcm_frame(&sound, 0);
+        ma_sound_start(&sound);
+    }
+
+    void unload()
+    {
+        if (!ok) return;
+        ma_sound_uninit(&sound);
+        ma_audio_buffer_uninit(&buffer);
+        ma_free(pcm, nullptr);
+        pcm = nullptr;
+        ok = false;
+    }
+};
+
+static std::atomic<bool> g_autoPause{ false };
+static ma_engine* g_audio = nullptr;
+
+// Chamado assim que o app vai para segundo plano / volta (Android), antes da fila de eventos.
+static int SDLCALL onAppEvent(void*, SDL_Event* e)
+{
+    if (e->type == SDL_APP_WILLENTERBACKGROUND) {
+        g_autoPause = true;
+        if (g_audio) ma_engine_stop(g_audio);
+    } else if (e->type == SDL_APP_DIDENTERFOREGROUND) {
+        if (g_audio) ma_engine_start(g_audio);
+    }
+    return 0;
+}
+
 int main(int argc, char* argv[])
 {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
-        std::cerr << "SDL_Init falhou: " << SDL_GetError() << "\n";
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SDL_Init falhou: %s", SDL_GetError());
         return 1;
     }
 
     const int W = 400, H = 800;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait");
+    SDL_AddEventWatch(onAppEvent, nullptr);
     SDL_Window* window = SDL_CreateWindow("Flappy Bird Clone", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H, SDL_WINDOW_SHOWN);
     SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!window || !renderer) {
-        std::cerr << "Erro: " << SDL_GetError() << "\n";
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Erro: %s", SDL_GetError());
         return 1;
     }
+    SDL_RenderSetLogicalSize(renderer, W, H);
 
-    char* base = SDL_GetBasePath();
-    const std::string assetsDir = std::string(base ? base : "") + "assets/";
-    SDL_free(base);
-    SDL_Texture* atlas = loadTexture(renderer, assetsDir + "miscellaneous.png");
+    const std::vector<unsigned char> atlasData = readAsset("miscellaneous.png");
+    SDL_Texture* atlas = createTexture(renderer, atlasData);
     if (!atlas) return 1;
 
     const SDL_Rect bgSrc{ 0, 0, 144, 256 };
@@ -89,23 +187,14 @@ int main(int argc, char* argv[])
     bool paused = true;
 
     ma_engine audio;
-    ma_sound sfxWing, sfxDie, sfxPoint;
-    bool audioOk = ma_engine_init(nullptr, &audio) == MA_SUCCESS;
+    Sfx sfxWing, sfxDie, sfxPoint;
+    const bool audioOk = ma_engine_init(nullptr, &audio) == MA_SUCCESS;
     if (audioOk) {
-        const ma_uint32 flags = MA_SOUND_FLAG_DECODE;
-        auto load = [&](ma_sound& s, const char* file) {
-            if (ma_sound_init_from_file(&audio, (assetsDir + file).c_str(), flags, nullptr, nullptr, &s) != MA_SUCCESS)
-                std::cerr << "Falha ao carregar som " << file << "\n";
-        };
-        load(sfxWing, "sfx_wing.mp3");
-        load(sfxDie, "sfx_die.mp3");
-        load(sfxPoint, "sfx_point.mp3");
-    } else std::cerr << "Falha ao iniciar audio\n";
-    auto playSfx = [&](ma_sound& s) {
-        if (!audioOk) return;
-        ma_sound_seek_to_pcm_frame(&s, 0);
-        ma_sound_start(&s);
-    };
+        g_audio = &audio;
+        sfxWing.load(audio, "sfx_wing.mp3");
+        sfxDie.load(audio, "sfx_die.mp3");
+        sfxPoint.load(audio, "sfx_point.mp3");
+    } else SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Falha ao iniciar audio");
 
     struct PipePair {
         float x;
@@ -137,7 +226,6 @@ int main(int argc, char* argv[])
         scroll = 0.0f;
         score = 0;
         dead = false;
-        SDL_SetWindowTitle(window, "Flappy Bird Clone - Pontos: 0");
     };
     resetGame();
     Uint64 last = SDL_GetPerformanceCounter();
@@ -148,21 +236,26 @@ int main(int argc, char* argv[])
         PointerPress press;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) running = false;
-            else if (getPointerPress(e, W, H, press)) {
+            else if (e.type == SDL_RENDER_DEVICE_RESET) {
+                SDL_DestroyTexture(atlas);
+                atlas = createTexture(renderer, atlasData);
+            } else if (getPointerPress(e, W, H, press)) {
                 if (!paused && pointInRect(press, pauseBtn)) paused = true;
                 else if (paused && pointInRect(press, playBtn)) paused = false;
                 else if (!paused && dead) {
                     if (birdY >= birdMaxY) resetGame();
                 } else if (!paused && press.y > 50.0f) {
                     birdVy = jumpVelocity;
-                    playSfx(sfxWing);
+                    sfxWing.play();
                 }
             }
         }
+        if (g_autoPause.exchange(false)) paused = true;
 
         Uint64 now = SDL_GetPerformanceCounter();
         float dt = (float)(now - last) / (float)SDL_GetPerformanceFrequency();
         last = now;
+        if (dt > 0.05f) dt = 0.05f;
         if (!paused) {
             if (!dead) {
                 scroll = std::fmod(scroll + speed * dt, groundW);
@@ -179,8 +272,7 @@ int main(int argc, char* argv[])
                     if (!p.scored && p.x + pipeL < birdX) {
                         p.scored = true;
                         score++;
-                        playSfx(sfxPoint);
-                        SDL_SetWindowTitle(window, ("Flappy Bird Clone - Pontos: " + std::to_string(score)).c_str());
+                        sfxPoint.play();
                     }
                 }
             }
@@ -189,7 +281,7 @@ int main(int argc, char* argv[])
             if (birdY > birdMaxY) {
                 birdY = birdMaxY;
                 birdVy = 0.0f;
-                if (!dead) playSfx(sfxDie);
+                if (!dead) sfxDie.play();
                 dead = true;
             }
             if (!dead) {
@@ -200,7 +292,7 @@ int main(int argc, char* argv[])
                     const SDL_FRect bottom{ p.x, p.gapY + gapH, pipeL, H - (p.gapY + gapH) };
                     if (rectsOverlap(b, top) || rectsOverlap(b, bottom)) {
                         dead = true;
-                        playSfx(sfxDie);
+                        sfxDie.play();
                         break;
                     }
                 }
@@ -253,12 +345,14 @@ int main(int argc, char* argv[])
         SDL_RenderPresent(renderer);
     }
 
+    sfxWing.unload();
+    sfxDie.unload();
+    sfxPoint.unload();
     if (audioOk) {
-        ma_sound_uninit(&sfxWing);
-        ma_sound_uninit(&sfxDie);
-        ma_sound_uninit(&sfxPoint);
+        g_audio = nullptr;
         ma_engine_uninit(&audio);
     }
+    SDL_DelEventWatch(onAppEvent, nullptr);
     SDL_DestroyTexture(atlas);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

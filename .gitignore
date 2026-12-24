@@ -33,6 +33,17 @@ ARM64/
 *.iobj
 *.ipdb
 
+# Android / Gradle
+.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+*.apk
+*.aab
+*.hprof
+captures/
+
 # Pacotes / vcpkg
 vcpkg_installed/
 packages/

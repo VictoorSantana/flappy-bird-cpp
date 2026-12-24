@@ -50,6 +50,26 @@ x64\Release\FlappyBirdClone.exe
 
 O build copia automaticamente `SDL2.dll` e a pasta `assets` para o lado do `.exe`.
 
+## Android
+
+O mesmo codigo (`FlappyBirdClone/*.cpp`) compila para Android com o NDK, usando o projeto Gradle em `android/`.
+
+Requisitos: Android SDK (platform 36, build-tools, NDK 30.0.16248370, CMake 4.4.5), JDK 21 e as variaveis `JAVA_HOME` e `ANDROID_HOME`. Crie `android/local.properties` com `sdk.dir=<caminho do SDK>` se o Gradle nao achar o SDK.
+
+```
+cd android
+gradlew.bat assembleDebug
+```
+
+O APK sai em `android/app/build/outputs/apk/debug/app-debug.apk` (arm64-v8a e x86_64). Para instalar e abrir no emulador ou celular com depuracao USB:
+
+```
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb shell am start -n com.victor.flappybird/.FlappyActivity
+```
+
+Os assets sao lidos direto de `FlappyBirdClone/assets/` (empacotados no APK), sem copia.
+
 ## Estrutura
 
 ```
@@ -59,7 +79,8 @@ FlappyBirdClone/
     FlappyBirdClone.cpp    Loop do jogo, fisica, canos, desenho e sons
     PointerInput.h/.cpp    Utilitario de clique de mouse e toque
     assets/                Sprites (miscellaneous.png) e sons (sfx_*.mp3)
-  third_party/             SDL2, stb_image e miniaudio
+  third_party/             SDL2 (binarios Windows e codigo-fonte), stb_image e miniaudio
+  android/                 Projeto Gradle/CMake para gerar o APK
 ```
 
 ## Ajustes rapidos
