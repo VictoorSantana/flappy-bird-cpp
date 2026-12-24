@@ -1,0 +1,42 @@
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.vcxproj.user
+*.aps
+*.ncb
+*.opendb
+*.VC.db
+*.VC.opendb
+ipch/
+.vscode/
+
+# Saida de build
+x64/
+x86/
+Win32/
+ARM/
+ARM64/
+[Dd]ebug/
+[Rr]elease/
+[Bb]in/
+[Oo]bj/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.idb
+*.tlog
+*.log
+*.lastbuildstate
+*.iobj
+*.ipdb
+
+# Pacotes / vcpkg
+vcpkg_installed/
+packages/
+
+# Windsurf / Devin
+.windsurf/
+.devin/

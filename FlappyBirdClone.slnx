@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="FlappyBirdClone/FlappyBirdClone.vcxproj" Id="0f26f517-aede-4fcc-957e-c3f7e769177e" />
+</Solution>
